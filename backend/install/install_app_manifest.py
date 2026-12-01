@@ -184,10 +184,17 @@ class InstallManifest:
             label (str): command label (e.g. apt-get install)
             resp (dict): Console.command result
         """
+        stderr = resp.get("stderr") or []
+        stdout = resp.get("stdout") or []
+        detail = ""
+        # Prefer stderr in the message so callers that only log str(exc) still see pip/apt output.
+        tail = stderr or stdout
+        if tail:
+            detail = ": %s" % " | ".join(str(line) for line in tail[-8:])
         raise InstallManifestError(
-            "%s failed (rc=%s)" % (label, resp.get("returncode")),
-            stdout=resp.get("stdout") or [],
-            stderr=resp.get("stderr") or [],
+            "%s failed (rc=%s)%s" % (label, resp.get("returncode"), detail),
+            stdout=stdout,
+            stderr=stderr,
             returncode=resp.get("returncode"),
         )
 
@@ -221,7 +228,14 @@ class InstallManifest:
             return
         packages = self._validate_package_list(packages, "pip")
         console = Console()
-        cmd = "python3 -m pip install --root-user-action=ignore %s" % " ".join(packages)
+        # List argv (no shell): specs like "pkg>=1,<2" must not hit shell redirects.
+        cmd = [
+            "python3",
+            "-m",
+            "pip",
+            "install",
+            "--root-user-action=ignore",
+        ] + list(packages)
         self.logger.info("manifest pip install: %s", packages)
         resp = console.command(cmd, timeout=600)
         if resp["returncode"] != 0:
@@ -232,7 +246,7 @@ class InstallManifest:
             return
         packages = self._validate_package_list(packages, "pip")
         console = Console()
-        cmd = "python3 -m pip uninstall -y %s" % " ".join(packages)
+        cmd = ["python3", "-m", "pip", "uninstall", "-y"] + list(packages)
         self.logger.info("manifest pip uninstall: %s", packages)
         resp = console.command(cmd, timeout=600)
         if resp["returncode"] != 0:

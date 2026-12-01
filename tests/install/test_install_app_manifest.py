@@ -193,6 +193,52 @@ class InstallManifestTests(unittest.TestCase):
         self.assertIn("python3-gst-1.0", cmd)
 
     @patch("backend.install.install_app_manifest.Console")
+    def test_pip_install_uses_argv_list_for_version_ranges(self, console_cls):
+        """Specs with < / > must not be joined into a shell string (redirects)."""
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
+        spec = "pycountry-convert>=0.7.2,<0.8.0"
+        self.runner.run(
+            {"version": 1, "pip": [spec, "pytz==2024.1"]},
+            mode=MODE_INSTALL,
+        )
+        cmd = console.command.call_args[0][0]
+        self.assertIsInstance(cmd, list)
+        self.assertEqual(
+            cmd,
+            [
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "--root-user-action=ignore",
+                spec,
+                "pytz==2024.1",
+            ],
+        )
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_pip_uninstall_uses_argv_list(self, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {
+            "returncode": 0,
+            "stdout": [],
+            "stderr": [],
+        }
+        self.runner.run(
+            {"version": 1, "pip": ["pytz"]},
+            mode=MODE_UNINSTALL,
+        )
+        cmd = console.command.call_args[0][0]
+        self.assertEqual(cmd, ["python3", "-m", "pip", "uninstall", "-y", "pytz"])
+
+    @patch("backend.install.install_app_manifest.Console")
     def test_apt_install_failure_keeps_console_output(self, console_cls):
         console = Mock()
         console_cls.return_value = console
