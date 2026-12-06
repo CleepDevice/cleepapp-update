@@ -57,7 +57,7 @@ class Update(CleepModule):
     """
 
     MODULE_AUTHOR = "Cleep"
-    MODULE_VERSION = "1.6.0"
+    MODULE_VERSION = "2.0.0"
     MODULE_DEPS = []
     MODULE_DESCRIPTION = "Applications, Cleep and CleepOs updater"
     MODULE_LONGDESCRIPTION = (
