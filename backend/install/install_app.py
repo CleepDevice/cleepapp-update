@@ -19,13 +19,10 @@ from cleep.libs.internals.download import Download
 from gevent import sleep
 
 from .install_app_manifest import (
-    MODE_INSTALL,
-    MODE_UNINSTALL,
     PHASE_POSTINST,
     PHASE_POSTUNINST,
     PHASE_PREINST,
     PHASE_PREUNINST,
-    UNINSTALL_PHASES,
     InstallManifest,
     InstallManifestError,
 )
@@ -159,7 +156,7 @@ class CommonProcess(threading.Thread):
         self.logger.info('Running %s.json for module "%s" (%s)', phase, self.module_name, path)
         try:
             data = InstallManifest.load(path)
-            mode = MODE_UNINSTALL if phase in UNINSTALL_PHASES else MODE_INSTALL
+            mode = InstallManifest.phase_mode(phase)
             runner = InstallManifest(
                 self.module_name,
                 CleepModule.app_paths_for(self.module_name),

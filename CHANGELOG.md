@@ -6,9 +6,21 @@
 
 - Mark install functional test classes with `@pytest.mark.functional` (opt-in via `modtests --functional` / `CLEEP_FUNCTIONAL_TESTS`)
 - `update.module.firmware` emits `version` (preferred) and keeps `firmware_version` / `requires_bootsel` as legacy aliases for older Desktop; `requires_bootsel` is inferred from `kind` when missing
+- Market `compatible` also evaluates `board_requires` against the device Raspberry Pi revision
+- Drop dead `prescript`/`postscript` keys from install/uninstall status API (phase JSON only)
+- Capture apt/pip console stdout/stderr on phase failure into process status / failure log (and Sentry extra)
+- Rename `installmodule.py` → `install_app.py`, `install_manifest.py` → `install_app_manifest.py`
+- Tests: migrate from unittest to pytest
+- Add lock to avoid concurrency issues (for example simultaneous install and update)
+- Implement progress during cleep update
+- FS check before install
+- Better error message
 
 ### Added
 
+- InstallManifest apt/pip entries may be objects `{pkg, requires}` (e.g. `rpi_revision_encoding`: `legacy`|`bitfield`); plain strings stay unconditional
+- `preinst` runs in uninstall mode (purge/uninstall only); `postinst` remains install — enables conflict package swap on upgrade
+- Market/install honor `board_requires` from module.json (include list or `!id` excludes)
 - Install `firmwares/` zip+manifest pairs under `APP_FIRMWARE_PATH` and broadcast `update.module.firmware` (propagated) after successful install/update
 - Declarative phase manifests `scripts/{pre,post}{inst,uninst}.json` (apt/pip/bin/chmod) only — no shell install scripts
 - Use `CleepModule.app_paths_for()` for APP_* dirs (single source of truth in core)
@@ -36,17 +48,6 @@
 - Progress bar can never reach 100%
 - Fix invalid var in ui
 - Propery clean downloaded files
-
-### Changed
-
-- Drop dead `prescript`/`postscript` keys from install/uninstall status API (phase JSON only)
-- Capture apt/pip console stdout/stderr on phase failure into process status / failure log (and Sentry extra)
-- Rename `installmodule.py` → `install_app.py`, `install_manifest.py` → `install_app_manifest.py`
-- Tests: migrate from unittest to pytest
-- Add lock to avoid concurrency issues (for example simultaneous install and update)
-- Implement progress during cleep update
-- FS check before install
-- Better error message
 
 ## [1.4.1] - 2024-10-18
 

@@ -7,6 +7,14 @@ Phases:
   preinst.json / postinst.json / preuninst.json / postuninst.json
 
 Allowlisted actions only. Paths constrained to APP_BIN / APP_ASSET / APP_STORAGE.
+
+``apt`` / ``pip`` entries may be plain strings or objects
+``{"pkg": "...", "requires": {"rpi_revision_encoding": "legacy"|"bitfield"}}``.
+Plain strings are always applied; object entries are filtered by device facts.
+
+Phase modes:
+  - ``preinst`` / ``preuninst`` / ``postuninst`` → uninstall (apt purge / pip uninstall)
+  - ``postinst`` → install (apt/pip install, bin, chmod)
 """
 
 from __future__ import annotations
@@ -19,6 +27,11 @@ import zipfile
 from typing import Any
 
 from cleep.libs.internals.console import Console
+from cleep.libs.internals.tools import (
+    get_rpi_revision_encoding,
+    match_install_requires,
+    raspberry_pi_infos,
+)
 
 SUPPORTED_VERSION = 1
 
@@ -110,6 +123,20 @@ class InstallManifest:
         return "%s.json" % phase
 
     @staticmethod
+    def phase_mode(phase: str) -> str:
+        """
+        Return install vs uninstall action mode for a phase.
+
+        ``preinst`` only removes packages (conflict swap before install).
+        ``postinst`` installs. Uninstall phases remove.
+        """
+        if phase not in ALL_PHASES:
+            raise InstallManifestError('Invalid phase "%s"' % phase)
+        if phase == PHASE_POSTINST:
+            return MODE_INSTALL
+        return MODE_UNINSTALL
+
+    @staticmethod
     def phase_path(base_dir: str, phase: str, in_scripts: bool = True) -> str:
         """
         Return path to a phase manifest.
@@ -153,17 +180,86 @@ class InstallManifest:
         if data.get("pip_wheels") is not None:
             raise InstallManifestError('"pip_wheels" is not supported; put package specs or wheel ' 'URLs in ordered "pip" list')
 
+        context = self._device_requires_context()
         if mode == MODE_UNINSTALL:
             if data.get("bin") is not None or data.get("chmod") is not None:
                 raise InstallManifestError('uninstall manifests must not declare "bin" or "chmod"')
-            self._run_apt_purge(data.get("apt") or [])
-            self._run_pip_uninstall(data.get("pip") or [])
+            # missing_ok: preinst on a fresh device may remove packages that are absent
+            self._run_apt_purge(
+                self._select_packages(data.get("apt") or [], context, "apt"),
+                missing_ok=True,
+            )
+            self._run_pip_uninstall(
+                self._select_packages(data.get("pip") or [], context, "pip"),
+                missing_ok=True,
+            )
             return
 
-        self._run_apt_install(data.get("apt") or [])
-        self._run_pip_install(data.get("pip") or [])
+        self._run_apt_install(self._select_packages(data.get("apt") or [], context, "apt"))
+        self._run_pip_install(self._select_packages(data.get("pip") or [], context, "pip"))
         self._run_bin_entries(data.get("bin") or [])
         self._run_chmod(data.get("chmod") or {})
+
+    @staticmethod
+    def _device_requires_context() -> dict[str, Any]:
+        """
+        Collect device facts used to evaluate package ``requires`` blocks.
+        """
+        revision = None
+        encoding = None
+        try:
+            revision = raspberry_pi_infos().get("revision")
+            encoding = get_rpi_revision_encoding(revision)
+        except Exception:
+            encoding = get_rpi_revision_encoding(None)
+        return {
+            "revision": revision,
+            "rpi_revision_encoding": encoding,
+        }
+
+    def _select_packages(self, packages: list, context: dict[str, Any], field: str) -> list[str]:
+        """
+        Resolve apt/pip entries to package strings matching the device.
+
+        Each entry may be a string (always installed) or an object::
+
+            {"pkg": "rpi-lgpio", "requires": {"rpi_revision_encoding": "bitfield"}}
+        """
+        if not isinstance(packages, list):
+            raise InstallManifestError('"%s" must be a list' % field)
+
+        selected = []
+        for entry in packages:
+            if isinstance(entry, str):
+                if not entry.strip():
+                    raise InstallManifestError("Invalid %s entry: %s" % (field, entry))
+                selected.append(entry)
+                continue
+
+            if not isinstance(entry, dict):
+                raise InstallManifestError("Invalid %s entry: %s" % (field, entry))
+            pkg = entry.get("pkg")
+            if not isinstance(pkg, str) or not pkg.strip():
+                raise InstallManifestError('Invalid %s object entry: missing "pkg"' % field)
+            requires = entry.get("requires")
+            if requires is None:
+                selected.append(pkg)
+                continue
+            try:
+                matched = match_install_requires(requires, context)
+            except ValueError as error:
+                raise InstallManifestError(str(error)) from error
+            if matched:
+                selected.append(pkg)
+            else:
+                self.logger.info(
+                    'Skipping %s package "%s" (requires=%s, device=%s)',
+                    field,
+                    pkg,
+                    requires,
+                    context,
+                )
+        return selected
 
     def _resolve_under_root(self, root: str, rel_path: str) -> str:
         if root not in ALLOWED_ROOTS:
@@ -212,7 +308,7 @@ class InstallManifest:
         if resp["returncode"] != 0:
             self._fail_command("apt-get install", resp)
 
-    def _run_apt_purge(self, packages: list) -> None:
+    def _run_apt_purge(self, packages: list, missing_ok: bool = False) -> None:
         if not packages:
             return
         packages = self._validate_package_list(packages, "apt")
@@ -221,6 +317,12 @@ class InstallManifest:
         self.logger.info("manifest apt purge: %s", packages)
         resp = console.command(cmd, timeout=600)
         if resp["returncode"] != 0:
+            if missing_ok:
+                self.logger.info(
+                    "apt-get purge returned rc=%s (ignored, missing_ok)",
+                    resp.get("returncode"),
+                )
+                return
             self._fail_command("apt-get purge", resp)
 
     def _run_pip_install(self, packages: list) -> None:
@@ -241,7 +343,7 @@ class InstallManifest:
         if resp["returncode"] != 0:
             self._fail_command("pip install", resp)
 
-    def _run_pip_uninstall(self, packages: list) -> None:
+    def _run_pip_uninstall(self, packages: list, missing_ok: bool = False) -> None:
         if not packages:
             return
         packages = self._validate_package_list(packages, "pip")
@@ -250,10 +352,17 @@ class InstallManifest:
         self.logger.info("manifest pip uninstall: %s", packages)
         resp = console.command(cmd, timeout=600)
         if resp["returncode"] != 0:
+            if missing_ok:
+                self.logger.info(
+                    "pip uninstall returned rc=%s (ignored, missing_ok)",
+                    resp.get("returncode"),
+                )
+                return
             self._fail_command("pip uninstall", resp)
 
     @staticmethod
     def _validate_package_list(packages: list, field: str) -> list:
+        """Validate an already-selected list of package name strings."""
         if not isinstance(packages, list):
             raise InstallManifestError('"%s" must be a list' % field)
         for pkg in packages:

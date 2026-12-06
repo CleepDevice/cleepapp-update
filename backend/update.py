@@ -581,6 +581,9 @@ class Update(CleepModule):
                 continue
             entry = copy.deepcopy(module_data)
             compat = entry.get("compat", "")
+            board_requires = entry.get("board_requires") or []
+            board_ok = Tools.match_board_requires(board_requires, self.__get_device_board_revision())
+            compat_ok = Tools.compare_compat_string(compat, modules_versions)
             entry.update(
                 {
                     "name": module_name,
@@ -589,13 +592,23 @@ class Update(CleepModule):
                     "local": bool(runtime.get("local")),
                     "core": module_name in CORE_MODULES,
                     "compat": compat,
-                    "compatible": Tools.compare_compat_string(compat, modules_versions),
+                    "board_requires": board_requires,
+                    "compatible": compat_ok and board_ok,
                     "version": entry.get("version", "0.0.0"),
                     "deps": entry.get("deps", []),
                 }
             )
             result[module_name] = entry
         return result
+
+    def __get_device_board_revision(self):
+        """
+        Return current Raspberry Pi revision hex, or None if unavailable.
+        """
+        try:
+            return Tools.raspberry_pi_infos().get("revision")
+        except Exception:
+            return None
 
     def get_cleep_updates(self):
         """
@@ -2607,6 +2620,26 @@ class Update(CleepModule):
 
         return resp.data
 
+    def __check_board_requires(self, module_name, dependencies, modules_infos):
+        """
+        Reject install when an app or dependency declares incompatible board_requires.
+
+        Args:
+            module_name (str): root module being installed
+            dependencies (list): ordered dependency names including module_name
+            modules_infos (dict): module infos keyed by name
+        """
+        revision = self.__get_device_board_revision()
+        for dependency in dependencies:
+            infos = modules_infos.get(dependency) or {}
+            board_requires = infos.get("board_requires") or []
+            if Tools.match_board_requires(board_requires, revision):
+                continue
+            raise Exception(
+                'App "%s" is not installable on this board (revision=%s, board_requires=%s)'
+                % (dependency, revision, board_requires)
+            )
+
     def __extract_compat(self, compat_str):
         """
         Extract parts from compat string
@@ -3025,6 +3058,8 @@ class Update(CleepModule):
 
             # check dependencies compatibility
             self.__check_dependencies_compatibility(module_name, dependencies, modules_infos_json, no_compatibility_check)
+            if not no_compatibility_check:
+                self.__check_board_requires(module_name, dependencies, modules_infos_json)
 
             # schedule module + dependencies installations
             for dependency_name in dependencies:

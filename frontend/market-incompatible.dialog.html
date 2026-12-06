@@ -21,9 +21,14 @@
                 <br/>
                 <span>This problem can be solved most of the time by upgrading Cleep.</span>
                 <br/><br/>
-                <span>
-                    For your information this is {{incompatibleCtl.moduleIncompatible.name}} compatibility string: 
+                <span ng-if="incompatibleCtl.moduleIncompatible.compat">
+                    For your information this is {{incompatibleCtl.moduleIncompatible.name}} compatibility string:
                     <span style="font-style: italic;">{{incompatibleCtl.moduleIncompatible.compat}}</span>
+                </span>
+                <span ng-if="incompatibleCtl.moduleIncompatible.board_requires && incompatibleCtl.moduleIncompatible.board_requires.length">
+                    <br/>
+                    Board requirements:
+                    <span style="font-style: italic;">{{incompatibleCtl.moduleIncompatible.board_requires.join(', ')}}</span>
                 </span>
             </div>
 

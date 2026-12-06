@@ -239,6 +239,21 @@ class InstallManifestTests(unittest.TestCase):
         self.assertEqual(cmd, ["python3", "-m", "pip", "uninstall", "-y", "pytz"])
 
     @patch("backend.install.install_app_manifest.Console")
+    def test_pip_uninstall_missing_ok(self, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {
+            "returncode": 1,
+            "stdout": [],
+            "stderr": ["WARNING: Skipping pytz as it is not installed."],
+        }
+        # Must not raise: preinst may remove a package that is absent
+        self.runner.run(
+            {"version": 1, "pip": ["pytz"]},
+            mode=MODE_UNINSTALL,
+        )
+
+    @patch("backend.install.install_app_manifest.Console")
     def test_apt_install_failure_keeps_console_output(self, console_cls):
         console = Mock()
         console_cls.return_value = console
@@ -266,6 +281,106 @@ class InstallManifestTests(unittest.TestCase):
                 {"version": 1, "bin": [{"src": "x.zip", "extract": True}]},
                 mode=MODE_UNINSTALL,
             )
+
+    def test_phase_mode(self):
+        self.assertEqual(InstallManifest.phase_mode("postinst"), MODE_INSTALL)
+        self.assertEqual(InstallManifest.phase_mode("preinst"), MODE_UNINSTALL)
+        self.assertEqual(InstallManifest.phase_mode("preuninst"), MODE_UNINSTALL)
+        self.assertEqual(InstallManifest.phase_mode("postuninst"), MODE_UNINSTALL)
+
+    @patch("backend.install.install_app_manifest.Console")
+    @patch("backend.install.install_app_manifest.get_rpi_revision_encoding", return_value="legacy")
+    @patch(
+        "backend.install.install_app_manifest.raspberry_pi_infos",
+        return_value={"revision": "000e"},
+    )
+    def test_pip_requires_selects_legacy_only(self, _infos, _encoding, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {"returncode": 0, "stdout": [], "stderr": []}
+        self.runner.run(
+            {
+                "version": 1,
+                "pip": [
+                    "uptime==3.3.0",
+                    {"pkg": "RPi.GPIO==0.7.1", "requires": {"rpi_revision_encoding": "legacy"}},
+                    {"pkg": "rpi-lgpio", "requires": {"rpi_revision_encoding": "bitfield"}},
+                ],
+            },
+            mode=MODE_INSTALL,
+        )
+        cmd = console.command.call_args[0][0]
+        self.assertEqual(
+            cmd,
+            [
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "--root-user-action=ignore",
+                "uptime==3.3.0",
+                "RPi.GPIO==0.7.1",
+            ],
+        )
+
+    @patch("backend.install.install_app_manifest.Console")
+    @patch("backend.install.install_app_manifest.get_rpi_revision_encoding", return_value="bitfield")
+    @patch(
+        "backend.install.install_app_manifest.raspberry_pi_infos",
+        return_value={"revision": "a02082"},
+    )
+    def test_pip_requires_selects_bitfield_only(self, _infos, _encoding, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {"returncode": 0, "stdout": [], "stderr": []}
+        self.runner.run(
+            {
+                "version": 1,
+                "apt": [
+                    {"pkg": "python3-lgpio", "requires": {"rpi_revision_encoding": "bitfield"}},
+                ],
+                "pip": [
+                    {"pkg": "RPi.GPIO==0.7.1", "requires": {"rpi_revision_encoding": "legacy"}},
+                    {"pkg": "rpi-lgpio", "requires": {"rpi_revision_encoding": "bitfield"}},
+                ],
+            },
+            mode=MODE_INSTALL,
+        )
+        cmds = [call.args[0] for call in console.command.call_args_list]
+        apt_cmd = next(cmd for cmd in cmds if isinstance(cmd, str) and "apt-get install" in cmd)
+        self.assertIn("python3-lgpio", apt_cmd)
+        pip_cmd = next(cmd for cmd in cmds if isinstance(cmd, list) and "pip" in cmd)
+        self.assertEqual(
+            pip_cmd,
+            [
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "--root-user-action=ignore",
+                "rpi-lgpio",
+            ],
+        )
+
+    def test_pip_requires_unknown_key_fails(self):
+        with (
+            patch(
+                "backend.install.install_app_manifest.raspberry_pi_infos",
+                return_value={"revision": "a02082"},
+            ),
+            patch(
+                "backend.install.install_app_manifest.get_rpi_revision_encoding",
+                return_value="bitfield",
+            ),
+        ):
+            with self.assertRaises(InstallManifestError):
+                self.runner.run(
+                    {
+                        "version": 1,
+                        "pip": [{"pkg": "x", "requires": {"not_a_key": "y"}}],
+                    },
+                    mode=MODE_INSTALL,
+                )
 
 
 if __name__ == "__main__":
