@@ -3176,6 +3176,8 @@ class TestsUpdate(unittest.TestCase):
 
     @patch("backend.update.Install")
     def test_final_install_module_exception(self, mock_install):
+        # Patched Install must expose real status constants used by update.py.
+        mock_install.STATUS_ERROR = Install.STATUS_ERROR
         mock_install.return_value.install_module = Mock(side_effect=Exception("Test exception"))
         self.init_session()
         infos = {"version": "0.0.0"}
@@ -3472,7 +3474,10 @@ class TestsUpdate(unittest.TestCase):
         self.session.task_factory.create_task = Mock(return_value=mock_task)
 
         self.assertTrue(self.module.uninstall_module("dummy"))
-        self.assertFalse(self.module.uninstall_module("dummy"))
+        # First uninstall marks the module processing; a second request is rejected.
+        with self.assertRaises(CommandInfo) as cm:
+            self.module.uninstall_module("dummy")
+        self.assertIn("already in progress", str(cm.exception))
         self.assertEqual(mock_task.start.call_count, 2)  # called twice for main and sub action tasks
 
     @patch("backend.update.CleepConf")
@@ -4004,6 +4009,7 @@ class TestsUpdate(unittest.TestCase):
 
     @patch("backend.update.Install")
     def test_final_update_module_exception(self, mock_install):
+        mock_install.STATUS_ERROR = Install.STATUS_ERROR
         mock_install.return_value.update_module = Mock(side_effect=Exception("Test exception"))
         self.init_session()
         infos = {"version": "0.0.0"}

@@ -34,6 +34,14 @@ class InstallDebTests(unittest.TestCase):
         self.crash_report = Mock()
         self.crash_report.manual_report = Mock()
         self.restore_watchdog_timeout = InstallDeb.WATCHDOG_TIMEOUT
+        self._created_archive = False
+
+        # InstallDeb only needs a path that exists before spawning apt/Popen (mocked).
+        os.makedirs(self.data_path, exist_ok=True)
+        if not os.path.isfile(self.archive_path):
+            with open(self.archive_path, "wb") as handle:
+                handle.write(b"dummy-deb-for-unit-tests\n")
+            self._created_archive = True
 
         # Kept open across the test lifecycle; closed in tearDown.
         self.stdout_mock = tempfile.NamedTemporaryFile(delete=False)  # pylint: disable=consider-using-with
@@ -47,6 +55,8 @@ class InstallDebTests(unittest.TestCase):
         os.remove(self.stdout_mock.name)
         self.stderr_mock.close()
         os.remove(self.stderr_mock.name)
+        if self._created_archive and os.path.isfile(self.archive_path):
+            os.remove(self.archive_path)
         InstallDeb.WATCHDOG_TIMEOUT = self.restore_watchdog_timeout
 
     def callback(self, status):

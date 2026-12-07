@@ -393,7 +393,11 @@ class UninstallModuleTests(unittest.TestCase):
         self.assertFalse(self.u._remove_installed_files.called)
         self.assertTrue(self.callback.called)
 
-    def test_run_preuninst_failed(self):
+    @patch("backend.install.install_app.os")
+    def test_run_preuninst_failed(self, os_mock):
+        # Keep a package install log so uninstall is not short-circuited as local.
+        os_mock.path.join = os.path.join
+        os_mock.path.exists.return_value = True
         self._init_context()
         self.u._run_phase_manifest = Mock(side_effect=[False, True])
         self.u._remove_installed_files = Mock(return_value=True)
@@ -409,7 +413,10 @@ class UninstallModuleTests(unittest.TestCase):
         self.assertTrue(self.cleep_filesystem.disable_write.called)
         self.assertFalse(self.crash_report.report_exception.called)
 
-    def test_run_remove_installed_files_failed(self):
+    @patch("backend.install.install_app.os")
+    def test_run_remove_installed_files_failed(self, os_mock):
+        os_mock.path.join = os.path.join
+        os_mock.path.exists.return_value = True
         self._init_context()
         self.u._run_phase_manifest = Mock(side_effect=[True, True])
         self.u._remove_installed_files = Mock(return_value=False)
@@ -425,7 +432,10 @@ class UninstallModuleTests(unittest.TestCase):
         self.assertTrue(self.cleep_filesystem.disable_write.called)
         self.assertFalse(self.crash_report.report_exception.called)
 
-    def test_run_postuninst_failed(self):
+    @patch("backend.install.install_app.os")
+    def test_run_postuninst_failed(self, os_mock):
+        os_mock.path.join = os.path.join
+        os_mock.path.exists.return_value = True
         self._init_context()
         self.u._run_phase_manifest = Mock(side_effect=[True, False])
         self.u._remove_installed_files = Mock(return_value=True)
@@ -441,7 +451,10 @@ class UninstallModuleTests(unittest.TestCase):
         self.assertTrue(self.cleep_filesystem.disable_write.called)
         self.assertFalse(self.crash_report.report_exception.called)
 
-    def test_run_exception(self):
+    @patch("backend.install.install_app.os")
+    def test_run_exception(self, os_mock):
+        os_mock.path.join = os.path.join
+        os_mock.path.exists.return_value = True
         self._init_context()
         self.u._run_phase_manifest = Mock(side_effect=Exception("Test exception"))
         self.u._remove_installed_files = Mock(return_value=True)
