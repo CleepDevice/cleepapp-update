@@ -183,10 +183,12 @@ def analyze_os_dry_run(text, *, free_bytes=None, path="/"):
         "margin_bytes": DISK_SAFETY_MARGIN_BYTES,
     }
     if free_bytes is not None and needed is not None:
-        after = free_bytes - max(needed, 0)
+        # Local int so pylint E1130 does not treat later ``-needed`` as unary on None.
+        needed_bytes = int(needed)
+        after = free_bytes - max(needed_bytes, 0)
         disk["after_bytes"] = after
         disk["after_label"] = _format_bytes(after)
-        if needed > 0 and needed > free_bytes:
+        if needed_bytes > 0 and needed_bytes > free_bytes:
             findings.append(
                 {
                     "severity": "error",
@@ -197,7 +199,7 @@ def analyze_os_dry_run(text, *, free_bytes=None, path="/"):
                     ),
                 }
             )
-        elif needed > 0 and after < DISK_SAFETY_MARGIN_BYTES:
+        elif needed_bytes > 0 and after < DISK_SAFETY_MARGIN_BYTES:
             findings.append(
                 {
                     "severity": "error",
@@ -214,7 +216,7 @@ def analyze_os_dry_run(text, *, free_bytes=None, path="/"):
                     ),
                 }
             )
-        elif needed > 0:
+        elif needed_bytes > 0:
             findings.append(
                 {
                     "severity": "info",
@@ -225,12 +227,12 @@ def analyze_os_dry_run(text, *, free_bytes=None, path="/"):
                     ),
                 }
             )
-        elif needed < 0:
+        elif needed_bytes < 0:
             findings.append(
                 {
                     "severity": "info",
                     "code": "disk_freed",
-                    "message": "Upgrade would free about %s" % _format_bytes(-needed),
+                    "message": "Upgrade would free about %s" % _format_bytes(-needed_bytes),
                 }
             )
     elif needed is None:

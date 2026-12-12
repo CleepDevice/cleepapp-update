@@ -472,6 +472,20 @@ class OsDryRunAnalysisTests(unittest.TestCase):
         codes = [f["code"] for f in result["findings"]]
         self.assertIn("disk_ok", codes)
 
+    def test_verdict_ok_when_upgrade_frees_disk(self):
+        from backend.os_dry_run_analysis import analyze_os_dry_run
+
+        text = (
+            "Remv oldpkg [1]\n"
+            "After this operation, 80 MB disk space will be freed.\n"
+            "0 upgraded, 0 newly installed, 1 to remove and 0 not upgraded.\n"
+        )
+        result = analyze_os_dry_run(text, free_bytes=500 * 1024 * 1024)
+        self.assertEqual(result["verdict"], "ok")
+        codes = [f["code"] for f in result["findings"]]
+        self.assertIn("disk_freed", codes)
+        self.assertTrue(result["disk"]["needed_bytes"] < 0)
+
     def test_verdict_ko_insufficient_disk(self):
         from backend.os_dry_run_analysis import analyze_os_dry_run
 
