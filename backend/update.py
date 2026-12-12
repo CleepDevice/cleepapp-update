@@ -553,7 +553,13 @@ class Update(CleepModule):
         Return cached market catalog (does not force a remote refresh).
 
         Returns:
-            dict: market content ``{ update (int), list (dict) }``
+            dict: market catalog::
+
+                {
+                    update (int): last market aggregation timestamp
+                    list (dict): modules keyed by name (market metadata)
+                }
+
         """
         return self.apps_sources.get_market()
 
@@ -562,7 +568,22 @@ class Update(CleepModule):
         Return market applications that can be installed (or are libraries).
 
         Returns:
-            dict: installable modules keyed by name (market metadata + runtime flags)
+            dict: installable modules keyed by name::
+
+                {
+                    <module_name> (dict): market metadata plus runtime flags
+                        name (str): module name
+                        version (str): market version
+                        installed (bool): True if present on device
+                        library (bool): True if library module
+                        local (bool): True if local (not market-installed)
+                        core (bool): True if core module
+                        compat (str): compatibility string
+                        board_requires (list): board revision constraints
+                        compatible (bool): True if compat and board match device
+                        deps (list): module dependencies
+                }
+
         """
         market = self.apps_sources.get_market()
         resp = self.send_command("get_modules", "inventory", timeout=20)
@@ -1131,7 +1152,7 @@ class Update(CleepModule):
         module config if the file is gone (for example after reboot).
 
         Args:
-            dry_run (bool): True to read the dry-run log, False for apply log
+            dry_run (bool, optional): True to read the dry-run log, False for apply log. Defaults to False.
 
         Returns:
             dict: log payload::

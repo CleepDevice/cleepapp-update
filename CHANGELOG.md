@@ -31,6 +31,7 @@
 
 ### Fixed
 
+- Docs: `get_market` / `get_installable_modules` return dict shapes; `get_os_upgrade_logs` dry_run optional + Defaults to False
 - OS dry-run analysis: silence pylint E1130 on freed-disk path (`-needed` after None guard) so `modbuild` / code quality passes
 - InstallManifest pip/uninstall: pass argv as a list (no shell) so version ranges like `pkg>=1,<2` are not eaten by shell redirects
 - Local apps: `local` comes from inventory (not in on-disk market); uninstall without install log succeeds as local
