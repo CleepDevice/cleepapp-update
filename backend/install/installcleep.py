@@ -8,6 +8,7 @@ import stat
 import tempfile
 import threading
 import time
+import zipfile
 from zipfile import ZipFile
 
 from cleep.core import CleepModule
@@ -200,6 +201,81 @@ class InstallCleep(threading.Thread):
 
         return package_path
 
+    def __prepare_cleep_package(self, archive_path):
+        """
+        Cleep release archives are zip files with a single .deb and optional shell scripts.
+
+        Args:
+            archive_path (string): downloaded archive path (.zip or .deb)
+
+        Returns:
+            dict: deb_path, preinst_script, postinst_script, extract_dir keys
+        """
+        prepared = {
+            "deb_path": archive_path,
+            "preinst_script": None,
+            "postinst_script": None,
+            "extract_dir": None,
+        }
+        if not archive_path or not os.path.isfile(archive_path):
+            return prepared
+        if not zipfile.is_zipfile(archive_path):
+            return prepared
+
+        extract_dir = tempfile.mkdtemp(prefix="cleep_update_")
+        prepared["extract_dir"] = extract_dir
+        with ZipFile(archive_path, "r") as archive:
+            archive.extractall(extract_dir)
+
+        deb_names = sorted(name for name in os.listdir(extract_dir) if name.endswith(".deb"))
+        if len(deb_names) != 1:
+            self.logger.error(
+                "Expected exactly one .deb in Cleep update archive, found: %s",
+                deb_names,
+            )
+            raise ForcedException(1)
+        prepared["deb_path"] = os.path.join(extract_dir, deb_names[0])
+
+        for script_name, key in (("preinst.sh", "preinst_script"), ("postinst.sh", "postinst_script")):
+            script_path = os.path.join(extract_dir, script_name)
+            if os.path.isfile(script_path):
+                prepared[key] = script_path
+        return prepared
+
+    def __run_update_script(self, script_path):
+        """
+        Run preinst.sh / postinst.sh from extracted Cleep update archive.
+
+        Returns:
+            bool: True if script exit code is 0
+        """
+        self.logger.debug('Run Cleep update script "%s"' % script_path)
+        script_result = {"returncode": None}
+        try:
+            os.chmod(script_path, os.stat(script_path).st_mode | stat.S_IEXEC)
+        except Exception:
+            self.logger.exception('Unable to chmod update script "%s":' % script_path)
+            return False
+
+        def on_end(return_code, killed):
+            script_result["returncode"] = 130 if killed else return_code
+            self.__script_running = False
+
+        self.__script_running = True
+        console = EndlessConsole(script_path, lambda _o, _e: None, on_end)
+        console.start()
+        while self.__script_running:
+            time.sleep(0.25)
+
+        if script_result["returncode"] != 0:
+            self.logger.error(
+                'Cleep update script "%s" failed (returncode=%s)',
+                script_path,
+                script_result["returncode"],
+            )
+            return False
+        return True
+
     def __install_deb(self, package_path):
         """
         Install deb
@@ -261,7 +337,9 @@ class InstallCleep(threading.Thread):
         self.logger.info("Start Cleep update")
         self.status = self.STATUS_UPDATING
         error = False
+        download_path = None
         package_path = None
+        extract_dir = None
 
         try:
             # send status asap to update frontend
@@ -282,18 +360,34 @@ class InstallCleep(threading.Thread):
                 self.callback(self.get_status())
 
             # download cleep deb package
-            package_path = self.__download_package(download, self.url_package, checksum)
-            if not package_path:
+            download_path = self.__download_package(download, self.url_package, checksum)
+            if not download_path:
                 self.status = self.STATUS_ERROR_DOWNLOAD_PACKAGE
                 raise ForcedException(1)
+
+            try:
+                prepared = self.__prepare_cleep_package(download_path)
+            except ForcedException:
+                self.status = self.STATUS_ERROR_DOWNLOAD_PACKAGE
+                raise
+            package_path = prepared["deb_path"]
+            extract_dir = prepared["extract_dir"]
 
             # send status
             if self.callback:
                 self.__progress = 66
                 self.callback(self.get_status())
 
+            if prepared["preinst_script"] and not self.__run_update_script(prepared["preinst_script"]):
+                self.status = self.STATUS_ERROR_DEB
+                raise ForcedException(2)
+
             # install deb package
             if not self.__install_deb(package_path):
+                self.status = self.STATUS_ERROR_DEB
+                raise ForcedException(2)
+
+            if prepared["postinst_script"] and not self.__run_update_script(prepared["postinst_script"]):
                 self.status = self.STATUS_ERROR_DEB
                 raise ForcedException(2)
 
@@ -315,8 +409,10 @@ class InstallCleep(threading.Thread):
         finally:
             # clean stuff
             try:
-                if package_path:
-                    self.cleep_filesystem.rm(package_path)
+                if download_path:
+                    self.cleep_filesystem.rm(download_path)
+                if extract_dir:
+                    self.cleep_filesystem.rmdir(extract_dir)
             except:  # pragma: no cover
                 self.logger.exception("Exception during Cleep update cleaning:")
 

@@ -2,6 +2,7 @@
 # -*- coding: utf-8 -*-
 
 # pylint: disable=attribute-defined-outside-init,protected-access
+import hashlib
 import logging
 import os
 import shutil
@@ -22,10 +23,28 @@ from cleep.libs.tests.lib import TestLib
 
 from backend.install.install_app import PATH_FRONTEND, Download, InstallModule, ProcessContext, UninstallModule, UpdateModule
 from backend.install.installdeb import InstallDeb
+from tests.install.fixture_http import FixtureHttpServer
 
 INSTALL_DIR = cleep.__file__.replace("__init__.py", "")
+INSTALLMODULE_FIXTURES = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "resources", "installmodule"))
+PATH_INSTALL_TEST = "/opt/cleep/install/test"
+PATH_INSTALL_TEST_LOG = os.path.join(PATH_INSTALL_TEST, "test.log")
+PATH_INSTALL_TEST_PREUNINST = os.path.join(PATH_INSTALL_TEST, "preuninst.json")
+PATH_INSTALL_TEST_POSTUNINST = os.path.join(PATH_INSTALL_TEST, "postuninst.json")
+# Keep in sync with cleep.core.CleepModule.APP_BIN_ROOT (avoid importing core at collect time).
+PATH_TF_MARKER = "/var/opt/cleep/modules/bin/test/tf-marker"
 
 LOG_LEVEL = get_log_level()
+
+
+def fixture_archive_sha256(name):
+    """SHA-256 of a shipped installmodule fixture zip (``name`` without .zip)."""
+    path = os.path.join(INSTALLMODULE_FIXTURES, "%s.zip" % name)
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def assert_root_writable(test_case):
@@ -44,6 +63,29 @@ def assert_root_writable(test_case):
             "Check /etc/fstab PARTUUID vs `blkid` "
             "(error was: %s)." % exc
         )
+
+
+def cleanup_functional_install_artifacts():
+    """Remove leftover install TF files (install dir + app bin/frontend)."""
+    for path in (
+        "/tmp/preinst.tmp",
+        "/tmp/postinst.tmp",
+        "/tmp/preuninst.tmp",
+        "/tmp/postuninst.tmp",
+    ):
+        if os.path.exists(path):
+            os.remove(path)
+    if os.path.exists(PATH_INSTALL_TEST):
+        shutil.rmtree(PATH_INSTALL_TEST, ignore_errors=True)
+    bin_dir = os.path.dirname(PATH_TF_MARKER)
+    if os.path.exists(bin_dir):
+        shutil.rmtree(bin_dir, ignore_errors=True)
+    frontend_dir = os.path.join(PATH_FRONTEND, "js/modules/test")
+    if os.path.exists(frontend_dir):
+        shutil.rmtree(frontend_dir, ignore_errors=True)
+    backend_dir = os.path.join(INSTALL_DIR, "modules/test")
+    if os.path.exists(backend_dir):
+        shutil.rmtree(backend_dir, ignore_errors=True)
 
 
 class UninstallModuleTests(unittest.TestCase):
@@ -522,7 +564,9 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
         t.set_functional_tests()
         logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s")
 
-        self.url_archive = "https://github.com/tangb/cleep/raw/master/cleepos/tests/resources/installmodule/%s.zip"
+        self._fixture_http = FixtureHttpServer("installmodule")
+        base = self._fixture_http.start()
+        self.url_archive = "%s/%%s.zip" % base
         self.module_infos = {
             "description": "Test",
             "author": "Cleep",
@@ -544,21 +588,10 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
 
     def tearDown(self):
-        if os.path.exists("/tmp/preinst.tmp"):
-            os.remove("/tmp/preinst.tmp")
-        if os.path.exists("/tmp/postinst.tmp"):
-            os.remove("/tmp/postinst.tmp")
-        if os.path.exists("/tmp/preuninst.tmp"):
-            os.remove("/tmp/preuninst.tmp")
-        if os.path.exists("/tmp/postuninst.tmp"):
-            os.remove("/tmp/postuninst.tmp")
-        if os.path.exists("/opt/cleep/install/test/"):
-            shutil.rmtree("/opt/cleep/install/test/", ignore_errors=True)
-        if os.path.exists(os.path.join(INSTALL_DIR, "modules/test")):
-            shutil.rmtree(os.path.join("modules/test"), ignore_errors=True)
-        if os.path.exists("/opt/cleep/html/js/modules/test"):
-            shutil.rmtree("/opt/cleep/html/js/modules/test", ignore_errors=True)
+        cleanup_functional_install_artifacts()
         self.app_stop_event.set()
+        if getattr(self, "_fixture_http", None):
+            self._fixture_http.stop()
 
     def callback(self, status):
         pass
@@ -566,8 +599,10 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
     def test_uninstall_ok(self):
         # install
         name = "cleepmod_test_1.0.0.ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "5a522882b74f990ba0175808f52540bd1c1bcfe258873f83fc9e90e85d64a8f4"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -579,11 +614,13 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
             time.sleep(0.25)
         self.assertEqual(i.get_status()["status"], i.STATUS_INSTALLED)
 
-        # check installation
+        # check installation (2026: backup uninstall manifests as .json + postinst chmod on bin/)
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
+        self.assertTrue(os.path.isfile(PATH_TF_MARKER))
+        self.assertTrue(os.access(PATH_TF_MARKER, os.X_OK))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -602,15 +639,18 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check uninstallation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertFalse(os.path.exists(PATH_TF_MARKER))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
 
     def test_uninstall_without_script_ok(self):
         # install
         name = "cleepmod_test_1.0.0.noscript-ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "0b43bcff0e4dc88f4e24261913bd118cb53c9c9a82ab1a61b053477615421da7"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -624,7 +664,7 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -643,13 +683,15 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check uninstallation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_LOG))
 
     def test_uninstall_ko_preuninst(self):
         # install
         name = "cleepmod_test_1.0.0.preuninst-ko"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "0565957885fb6438bfbeeb44e54f7ec66bb0144d196e9243bfd8e452b3e22853"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -663,7 +705,7 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -683,13 +725,15 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
         # check uninstallation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
         # keep install log file if preuninst failed
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
 
     def test_uninstall_ko_postuninst(self):
         # install
         name = "cleepmod_test_1.0.0.postuninst-ko"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "0b7a48ca0c39926915a22213fccc871064b5e8e5054e4095d0b9b4c14ce39493"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -703,7 +747,7 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -722,13 +766,15 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check uninstallation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST))
 
     def test_uninstall_ko_remove(self):
         # install
-        name = "cleepmod_test_1.0.0.postuninst-ko"
+        name = "cleepmod_test_1.0.0.ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "0b7a48ca0c39926915a22213fccc871064b5e8e5054e4095d0b9b4c14ce39493"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -742,29 +788,42 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
 
-        # remove installed file to simulate error
-        os.remove("/opt/cleep/install/test/test.log")
+        # Root can still read chmod(0) logs; replace log with a directory so open() fails
+        # (missing log alone is treated as local uninstall success).
+        os.remove(PATH_INSTALL_TEST_LOG)
+        os.mkdir(PATH_INSTALL_TEST_LOG)
 
-        # uninstall module
-        u = UninstallModule(
-            "test", self.module_infos, False, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
-        )
-        u.start()
-        time.sleep(0.5)
-
-        # wait until end of uninstall
-        while u.get_status()["status"] == u.STATUS_UNINSTALLING:
+        try:
+            # uninstall module
+            u = UninstallModule(
+                "test",
+                self.module_infos,
+                False,
+                False,
+                self.callback,
+                self.cleep_filesystem,
+                self.crash_report,
+                self.task_factory,
+            )
+            u.start()
             time.sleep(0.5)
-        self.assertEqual(u.get_status()["status"], u.STATUS_ERROR_REMOVE)
 
-        # check uninstallation
-        self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/"))
+            # wait until end of uninstall
+            while u.get_status()["status"] == u.STATUS_UNINSTALLING:
+                time.sleep(0.5)
+            self.assertEqual(u.get_status()["status"], u.STATUS_ERROR_REMOVE)
+
+            # check uninstallation
+            self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/")))
+            self.assertTrue(os.path.exists(PATH_INSTALL_TEST))
+        finally:
+            if os.path.isdir(PATH_INSTALL_TEST_LOG):
+                os.rmdir(PATH_INSTALL_TEST_LOG)
 
 
 class InstallModuleTests(unittest.TestCase):
@@ -1629,7 +1688,9 @@ class InstallModuleFunctionalTests(unittest.TestCase):
         t.set_functional_tests()
         logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s")
 
-        self.url_archive = "https://github.com/tangb/cleep/raw/master/cleepos/tests/resources/installmodule/%s.zip"
+        self._fixture_http = FixtureHttpServer("installmodule")
+        base = self._fixture_http.start()
+        self.url_archive = "%s/%%s.zip" % base
         self.module_infos = {
             "description": "Test",
             "author": "Cleep",
@@ -1651,21 +1712,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
 
     def tearDown(self):
-        if os.path.exists("/tmp/preinst.tmp"):
-            os.remove("/tmp/preinst.tmp")
-        if os.path.exists("/tmp/postinst.tmp"):
-            os.remove("/tmp/postinst.tmp")
-        if os.path.exists("/tmp/preuninst.tmp"):
-            os.remove("/tmp/preuninst.tmp")
-        if os.path.exists("/tmp/postuninst.tmp"):
-            os.remove("/tmp/postuninst.tmp")
-        if os.path.exists("/opt/cleep/install/test/"):
-            shutil.rmtree("/opt/cleep/install/test/", ignore_errors=True)
-        if os.path.exists(os.path.join(INSTALL_DIR, "modules/test")):
-            shutil.rmtree(os.path.join(INSTALL_DIR, "modules/test"), ignore_errors=True)
-        if os.path.exists("/opt/cleep/html/js/modules/test"):
-            shutil.rmtree("/opt/cleep/html/js/modules/test", ignore_errors=True)
+        cleanup_functional_install_artifacts()
         self.app_stop_event.set()
+        if getattr(self, "_fixture_http", None):
+            self._fixture_http.stop()
 
     def callback(self, status):
         pass
@@ -1673,8 +1723,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
     def test_install_ok(self):
         # install
         name = "cleepmod_test_1.0.0.ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "5a522882b74f990ba0175808f52540bd1c1bcfe258873f83fc9e90e85d64a8f4"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -1686,11 +1738,13 @@ class InstallModuleFunctionalTests(unittest.TestCase):
             time.sleep(0.25)
         self.assertEqual(i.get_status()["status"], i.STATUS_INSTALLED)
 
-        # check installation
+        # check installation (manifest backup + postinst chmod on bin/tf-marker)
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
+        self.assertTrue(os.path.isfile(PATH_TF_MARKER))
+        self.assertTrue(os.access(PATH_TF_MARKER, os.X_OK))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -1698,8 +1752,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
     def test_install_ok_without_script(self):
         # install
         name = "cleepmod_test_1.0.0.noscript-ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "0b43bcff0e4dc88f4e24261913bd118cb53c9c9a82ab1a61b053477615421da7"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -1713,9 +1769,9 @@ class InstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -1739,10 +1795,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/"))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -1750,8 +1806,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
     def test_install_ko_preinst(self):
         # install
         name = "cleepmod_test_1.0.0.preinst-ko"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "7c96e007d2ecebcde543c2bbf7f810904976f1dae7a8bfce438807e5b30392a6"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -1765,10 +1823,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/"))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -1776,8 +1834,10 @@ class InstallModuleFunctionalTests(unittest.TestCase):
     def test_install_ko_postinst(self):
         # install
         name = "cleepmod_test_1.0.0.postinst-ko"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "31d04988811c1ab449278bce66d608d1fbbc9324b0d60dd260ce36a326b700b4"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -1791,9 +1851,9 @@ class InstallModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertFalse(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test.log"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertFalse(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertFalse(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
@@ -2080,7 +2140,9 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
         t.set_functional_tests()
         logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s")
 
-        self.url_archive = "https://github.com/tangb/cleep/raw/master/cleepos/tests/resources/installmodule/%s.zip"
+        self._fixture_http = FixtureHttpServer("installmodule")
+        base = self._fixture_http.start()
+        self.url_archive = "%s/%%s.zip" % base
         self.module_infos = {
             "description": "Test",
             "author": "Cleep",
@@ -2102,21 +2164,10 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
 
     def tearDown(self):
-        if os.path.exists("/tmp/preinst.tmp"):
-            os.remove("/tmp/preinst.tmp")
-        if os.path.exists("/tmp/postinst.tmp"):
-            os.remove("/tmp/postinst.tmp")
-        if os.path.exists("/tmp/preuninst.tmp"):
-            os.remove("/tmp/preuninst.tmp")
-        if os.path.exists("/tmp/postuninst.tmp"):
-            os.remove("/tmp/postuninst.tmp")
-        if os.path.exists("/opt/cleep/install/test/test.log"):
-            shutil.rmtree("/opt/cleep/install/test/", ignore_errors=True)
-        if os.path.exists(os.path.join(INSTALL_DIR, "modules/test")):
-            shutil.rmtree(os.path.join(INSTALL_DIR, "modules/test"), ignore_errors=True)
-        if os.path.exists("/opt/cleep/html/js/modules/test"):
-            shutil.rmtree("/opt/cleep/html/js/modules/test", ignore_errors=True)
+        cleanup_functional_install_artifacts()
         self.app_stop_event.set()
+        if getattr(self, "_fixture_http", None):
+            self._fixture_http.stop()
 
     def callback(self, status):
         pass
@@ -2124,8 +2175,10 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
     def test_update_ok(self):
         # install
         name = "cleepmod_test_1.0.0.ok"
+
         self.module_infos["download"] = self.url_archive % name
-        self.module_infos["sha256"] = "5a522882b74f990ba0175808f52540bd1c1bcfe258873f83fc9e90e85d64a8f4"
+
+        self.module_infos["sha256"] = fixture_archive_sha256(name)
         i = InstallModule(
             "test", self.module_infos, False, self.callback, self.cleep_filesystem, self.crash_report, self.task_factory
         )
@@ -2139,18 +2192,20 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
 
         # check installation
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/desc.json")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/test.log"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/preuninst.sh"))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/postuninst.sh"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_LOG))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_PREUNINST))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST_POSTUNINST))
+        self.assertTrue(os.path.isfile(PATH_TF_MARKER))
+        self.assertTrue(os.access(PATH_TF_MARKER, os.X_OK))
 
         # make sure cleepfilesystem free everything
         time.sleep(1.0)
 
         # update module
+        new_module_infos = dict(self.module_infos)
         u = UpdateModule(
             "test",
-            self.module_infos,
-            self.module_infos,
+            new_module_infos,
             False,
             self.callback,
             self.cleep_filesystem,
@@ -2167,7 +2222,7 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
 
         # check update
         self.assertTrue(os.path.exists(os.path.join(PATH_FRONTEND, "js/modules/test/")))
-        self.assertTrue(os.path.exists("/opt/cleep/install/test/"))
+        self.assertTrue(os.path.exists(PATH_INSTALL_TEST))
 
 
 if __name__ == "__main__":

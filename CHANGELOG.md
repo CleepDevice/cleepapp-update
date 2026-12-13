@@ -5,6 +5,12 @@
 ### Fixed
 
 - Functional tests: typo `igore_errors` → `ignore_errors` in uninstall tearDown; add missing `task_factory` for InstallCleep TF; ship `tests/data/wiringpi.deb` and resolve it from the test file (not cwd `../../data`); fail fast when root is still RO after `enable_write` (stale PARTUUID)
+- Functional tests: ship install fixtures under `tests/resources/` and serve them over localhost (no GitHub download)
+- Functional tests: rebuild `cleepmod_test_*` archives for 2026 InstallManifest (`scripts/*.json`, `CleepModule`, bin chmod); assert `.json` backups + `tf-marker` instead of legacy shell scripts
+- `InstallCleep`: unpack release `.zip` (`.deb` + optional `preinst.sh`/`postinst.sh`) before `apt-get`; fixes TF dry-run on extensionless download paths
+- `InstallDeb`: pass absolute `.deb` paths to `apt-get` (no broken `./` prefix on `/tmp/...`)
+- Functional tests: `test_uninstall_ko_remove` uses unreadable install log (missing log is now treated as local uninstall); fix `UpdateModule` TF constructor arity
+- Functional tests: `test_uninstall_ko_remove` installs `ok` fixture and replaces install log with a directory (root ignores chmod); `InstallCleep` runs zip shell scripts like legacy core (`EndlessConsole` on script path)
 
 ### Changed
 

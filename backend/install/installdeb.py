@@ -7,11 +7,17 @@
 
 import logging
 import os
+import shlex
 import time
 
 from cleep.exception import InvalidParameter, MissingParameter
 from cleep.libs.internals.console import EndlessConsole
 from gevent import sleep
+
+
+def _apt_deb_argument(deb):
+    """Absolute path for apt-get; ``./`` breaks when *deb* is already absolute."""
+    return shlex.quote(os.path.abspath(deb))
 
 
 class InstallDeb:
@@ -151,7 +157,7 @@ class InstallDeb:
         self.running = True
 
         # try install deb
-        command = f'/usr/bin/yes | /usr/bin/apt-get install --dry-run --yes "./{deb}"'
+        command = f"/usr/bin/yes | /usr/bin/apt-get install --dry-run --yes {_apt_deb_argument(deb)}"
         self.logger.debug("Command: %s" % command)
         self._console = EndlessConsole(command, self.__callback_deb, self.__callback_end)
         self._console.start()
@@ -214,7 +220,7 @@ class InstallDeb:
             self.cleep_filesystem.enable_write()
 
         # install deb
-        command = f'/usr/bin/yes | /usr/bin/apt-get install --yes --fix-broken "./{deb}"'
+        command = f"/usr/bin/yes | /usr/bin/apt-get install --yes --fix-broken {_apt_deb_argument(deb)}"
         self.logger.debug("Command: %s" % command)
         self._console = EndlessConsole(command, self.__callback_deb, self.__callback_end)
         self._console.start()

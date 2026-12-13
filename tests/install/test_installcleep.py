@@ -17,6 +17,7 @@ from cleep.libs.tests.common import get_log_level
 from cleep.libs.tests.lib import TestLib
 
 from backend.install.installcleep import Download, EndlessConsole, InstallCleep, InstallDeb
+from tests.install.fixture_http import FixtureHttpServer
 
 LOG_LEVEL = get_log_level()
 
@@ -448,14 +449,18 @@ class InstallCleepFunctionalTests(unittest.TestCase):
         self.app_stop_event = Event()
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
 
-        self.url_cleep = "https://github.com/tangb/cleep/raw/master/tests/installcleep/%s.zip"
-        self.url_checksum = "https://github.com/tangb/cleep/raw/master/tests/installcleep/%s.sha256"
+        self._fixture_http = FixtureHttpServer("installcleep")
+        base = self._fixture_http.start()
+        self.url_cleep = "%s/%%s.zip" % base
+        self.url_checksum = "%s/%%s.sha256" % base
 
     def tearDown(self):
         if os.path.exists("/usr/bin/gpio"):
             os.system("/usr/bin/yes 2>/dev/null | apt-get purge wiringpi > /dev/null 2>&1")
         if getattr(self, "app_stop_event", None):
             self.app_stop_event.set()
+        if getattr(self, "_fixture_http", None):
+            self._fixture_http.stop()
 
     def callback(self, status):
         logging.debug("Callback status=%s" % status)
@@ -471,6 +476,8 @@ class InstallCleepFunctionalTests(unittest.TestCase):
         self.assertEqual(i.get_status()["status"], i.STATUS_UPDATED)
         self.assertEqual(i.get_status()["progress"], 100)
         self.assertTrue(os.path.exists("/usr/bin/gpio"))
+        self.assertTrue(os.path.exists("/tmp/preinst.tmp"))
+        self.assertTrue(os.path.exists("/tmp/postinst.tmp"))
 
     def test_install_error_deb(self):
         name = "installcleep.deb-ko"
