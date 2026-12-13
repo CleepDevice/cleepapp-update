@@ -193,6 +193,30 @@ class InstallManifestTests(unittest.TestCase):
         self.assertIn("python3-gst-1.0", cmd)
 
     @patch("backend.install.install_app_manifest.Console")
+    def test_uninstall_apt_purge_one_package_at_a_time(self, console_cls):
+        """Unknown apt names must not skip purge of packages that exist."""
+        console = Mock()
+        console_cls.return_value = console
+        console.command.side_effect = [
+            {"returncode": 0, "stdout": [], "stderr": []},
+            {"returncode": 100, "stdout": [], "stderr": ["E: Unable to locate package"]},
+            {"returncode": 100, "stdout": [], "stderr": ["E: Unable to locate package"]},
+        ]
+        self.runner.run(
+            {
+                "version": 1,
+                "apt": ["python3-rpi.gpio", "python3-rpi-lgpio", "python3-lgpio"],
+            },
+            mode=MODE_UNINSTALL,
+        )
+        cmds = [call.args[0] for call in console.command.call_args_list]
+        self.assertEqual(len(cmds), 3)
+        self.assertIn("python3-rpi.gpio", cmds[0])
+        self.assertNotIn("python3-lgpio", cmds[0])
+        self.assertIn("python3-rpi-lgpio", cmds[1])
+        self.assertIn("python3-lgpio", cmds[2])
+
+    @patch("backend.install.install_app_manifest.Console")
     def test_pip_install_uses_argv_list_for_version_ranges(self, console_cls):
         """Specs with < / > must not be joined into a shell string (redirects)."""
         console = Mock()
@@ -217,6 +241,7 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
+                "--ignore-installed",
                 spec,
                 "pytz==2024.1",
             ],
@@ -318,6 +343,7 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
+                "--ignore-installed",
                 "uptime==3.3.0",
                 "RPi.GPIO==0.7.1",
             ],
@@ -358,6 +384,7 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
+                "--ignore-installed",
                 "rpi-lgpio",
             ],
         )

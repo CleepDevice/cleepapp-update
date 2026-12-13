@@ -313,17 +313,21 @@ class InstallManifest:
             return
         packages = self._validate_package_list(packages, "apt")
         console = Console()
-        cmd = "DEBIAN_FRONTEND=noninteractive apt-get purge -y %s" % (" ".join(packages))
+        # One package per apt call: a missing name (e.g. python3-lgpio on Bullseye)
+        # must not abort purge of packages that do exist (python3-rpi.gpio).
         self.logger.info("manifest apt purge: %s", packages)
-        resp = console.command(cmd, timeout=600)
-        if resp["returncode"] != 0:
-            if missing_ok:
-                self.logger.info(
-                    "apt-get purge returned rc=%s (ignored, missing_ok)",
-                    resp.get("returncode"),
-                )
-                return
-            self._fail_command("apt-get purge", resp)
+        for pkg in packages:
+            cmd = "DEBIAN_FRONTEND=noninteractive apt-get purge -y %s" % pkg
+            resp = console.command(cmd, timeout=600)
+            if resp["returncode"] != 0:
+                if missing_ok:
+                    self.logger.info(
+                        'apt-get purge "%s" returned rc=%s (ignored, missing_ok)',
+                        pkg,
+                        resp.get("returncode"),
+                    )
+                    continue
+                self._fail_command("apt-get purge", resp)
 
     def _run_pip_install(self, packages: list) -> None:
         if not packages:
@@ -331,12 +335,15 @@ class InstallManifest:
         packages = self._validate_package_list(packages, "pip")
         console = Console()
         # List argv (no shell): specs like "pkg>=1,<2" must not hit shell redirects.
+        # --ignore-installed: overlay Debian/distutils packages (e.g. image-baked
+        # RPi.GPIO 0.7.0) that pip cannot uninstall cleanly.
         cmd = [
             "python3",
             "-m",
             "pip",
             "install",
             "--root-user-action=ignore",
+            "--ignore-installed",
         ] + list(packages)
         self.logger.info("manifest pip install: %s", packages)
         resp = console.command(cmd, timeout=600)
@@ -348,17 +355,19 @@ class InstallManifest:
             return
         packages = self._validate_package_list(packages, "pip")
         console = Console()
-        cmd = ["python3", "-m", "pip", "uninstall", "-y"] + list(packages)
         self.logger.info("manifest pip uninstall: %s", packages)
-        resp = console.command(cmd, timeout=600)
-        if resp["returncode"] != 0:
-            if missing_ok:
-                self.logger.info(
-                    "pip uninstall returned rc=%s (ignored, missing_ok)",
-                    resp.get("returncode"),
-                )
-                return
-            self._fail_command("pip uninstall", resp)
+        for pkg in packages:
+            cmd = ["python3", "-m", "pip", "uninstall", "-y", pkg]
+            resp = console.command(cmd, timeout=600)
+            if resp["returncode"] != 0:
+                if missing_ok:
+                    self.logger.info(
+                        'pip uninstall "%s" returned rc=%s (ignored, missing_ok)',
+                        pkg,
+                        resp.get("returncode"),
+                    )
+                    continue
+                self._fail_command("pip uninstall", resp)
 
     @staticmethod
     def _validate_package_list(packages: list, field: str) -> list:

@@ -1,5 +1,12 @@
 # Changelog
 
+## [2.0.1] - 2026-12-13
+
+### Fixed
+
+- InstallManifest pip install uses `--ignore-installed` so overlays work over Debian/distutils packages (e.g. image `RPi.GPIO 0.7.0` blocking gpios `0.7.1`)
+- InstallManifest apt purge / pip uninstall run **one package at a time** when cleaning (missing Bookworm-only names no longer block purging `python3-rpi.gpio` on Bullseye)
+
 ## [2.0.0] - 2026-12-06
 
 ### Fixed
