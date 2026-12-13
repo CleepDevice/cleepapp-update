@@ -393,19 +393,60 @@ class InstallCleepTests(unittest.TestCase):
         logging.debug("Status=%s" % status)
         self.assertEqual(status["status"], i.STATUS_ERROR_DOWNLOAD_PACKAGE)
 
+    def test_download_callback_logs_decile_steps(self):
+        i = InstallCleep(Mock(), Mock(), Mock())
+        i._InstallCleep__download_callback("downloading", 1000, 10)
+        self.assertEqual(i._InstallCleep__last_download_percent, 10)
+        # same decile must not update again
+        i._InstallCleep__download_callback("downloading", 1000, 10)
+        self.assertEqual(i._InstallCleep__last_download_percent, 10)
+        i._InstallCleep__download_callback("downloading", 1000, 20)
+        self.assertEqual(i._InstallCleep__last_download_percent, 20)
+
+    @patch("backend.install.installcleep.InstallDeb")
+    @patch("backend.install.installcleep.Download")
+    def test_unexpected_exception_maps_updating_to_internal_error(self, download_mock, installdeb_mock):
+        self._init_context(download_mock=download_mock, installdeb_mock=installdeb_mock)
+
+        def boom_callback(_status):
+            raise RuntimeError("callback boom")
+
+        i = InstallCleep(self.fs, self.crash_report, self.task_factory)
+        i.install(self.archive_url, self.checksum_url, boom_callback)
+        i.join()
+
+        self.assertEqual(i.get_status()["status"], i.STATUS_ERROR_INTERNAL)
+
 
 @pytest.mark.functional
 class InstallCleepFunctionalTests(unittest.TestCase):
 
     def setUp(self):
+        from threading import Event
+
+        from cleep.libs.internals.cleepfilesystem import CleepFilesystem
+        from cleep.libs.internals.taskfactory import TaskFactory
+
         t = TestLib(self)
         t.set_functional_tests()
         logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s")
-        from cleep.libs.internals.cleepfilesystem import CleepFilesystem
 
         self.fs = CleepFilesystem()
         self.fs.enable_write(True, True)
+        # Same probe as install_app TF — remount can fail silently (stale PARTUUID).
+        probe = "/opt/cleep/.cleep_tf_write_probe"
+        try:
+            with open(probe, "w", encoding="utf-8") as handle:
+                handle.write("ok")
+            os.remove(probe)
+        except OSError as exc:
+            self.fail(
+                "Root filesystem is not writable after enable_write(). "
+                "Check /etc/fstab PARTUUID vs `blkid` (error was: %s)." % exc
+            )
         self.crash_report = Mock()
+        self.app_stop_event = Event()
+        self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
 
         self.url_cleep = "https://github.com/tangb/cleep/raw/master/tests/installcleep/%s.zip"
         self.url_checksum = "https://github.com/tangb/cleep/raw/master/tests/installcleep/%s.sha256"
@@ -413,6 +454,8 @@ class InstallCleepFunctionalTests(unittest.TestCase):
     def tearDown(self):
         if os.path.exists("/usr/bin/gpio"):
             os.system("/usr/bin/yes 2>/dev/null | apt-get purge wiringpi > /dev/null 2>&1")
+        if getattr(self, "app_stop_event", None):
+            self.app_stop_event.set()
 
     def callback(self, status):
         logging.debug("Callback status=%s" % status)

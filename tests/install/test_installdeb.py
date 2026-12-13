@@ -299,9 +299,12 @@ class InstallDebFunctionalTests(unittest.TestCase):
         t = TestLib(self)
         t.set_functional_tests()
         logging.basicConfig(level=LOG_LEVEL, format="%(asctime)s %(name)s:%(lineno)d %(levelname)s : %(message)s")
-        self.data_path = os.path.abspath("../../data")
+        # Fixture next to this suite (not cwd-relative ../../data from old core layout).
+        self.data_path = os.path.join(os.path.dirname(__file__), "..", "data")
         self.archive_name = "wiringpi"
-        self.archive_path = os.path.join(self.data_path, "%s.deb" % self.archive_name)
+        self.archive_path = os.path.abspath(os.path.join(self.data_path, "%s.deb" % self.archive_name))
+        if not os.path.isfile(self.archive_path):
+            self.fail('Missing fixture "%s" (needed for InstallDeb functional tests)' % self.archive_path)
         self.fs = Mock()
         self.crash_report = Mock()
         self.crash_report.manual_report = Mock()

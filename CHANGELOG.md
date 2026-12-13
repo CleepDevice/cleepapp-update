@@ -2,6 +2,10 @@
 
 ## [2.0.0] - 2026-12-06
 
+### Fixed
+
+- Functional tests: typo `igore_errors` → `ignore_errors` in uninstall tearDown; add missing `task_factory` for InstallCleep TF; ship `tests/data/wiringpi.deb` and resolve it from the test file (not cwd `../../data`); fail fast when root is still RO after `enable_write` (stale PARTUUID)
+
 ### Changed
 
 - Mark install functional test classes with `@pytest.mark.functional` (opt-in via `modtests --functional` / `CLEEP_FUNCTIONAL_TESTS`)
@@ -32,6 +36,7 @@
 ### Fixed
 
 - Tests: declare `responses` in `tests/requirements.txt` so `test_cleepgithub` collects under CI `cimodinstall`
+- `installcleep`: drop excess `# pragma: no cover` (limit 1/150 lines) and cover download callback + unexpected-error status mapping
 - Docs: `get_market` / `get_installable_modules` return dict shapes; `get_os_upgrade_logs` dry_run optional + Defaults to False
 - OS dry-run analysis: silence pylint E1130 on freed-disk path (`-needed` after None guard) so `modbuild` / code quality passes
 - InstallManifest pip/uninstall: pass argv as a list (no shell) so version ranges like `pkg>=1,<2` are not eaten by shell redirects

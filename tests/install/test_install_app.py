@@ -28,6 +28,24 @@ INSTALL_DIR = cleep.__file__.replace("__init__.py", "")
 LOG_LEVEL = get_log_level()
 
 
+def assert_root_writable(test_case):
+    """
+    Fail fast when enable_write() logged a remount error but did not raise
+    (typical: stale PARTUUID in /etc/fstab → install TF write nothing).
+    """
+    probe = "/opt/cleep/.cleep_tf_write_probe"
+    try:
+        with open(probe, "w", encoding="utf-8") as handle:
+            handle.write("ok")
+        os.remove(probe)
+    except OSError as exc:
+        test_case.fail(
+            "Root filesystem is not writable after enable_write(). "
+            "Check /etc/fstab PARTUUID vs `blkid` "
+            "(error was: %s)." % exc
+        )
+
+
 class UninstallModuleTests(unittest.TestCase):
 
     def setUp(self):
@@ -520,6 +538,7 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
         }
         self.cleep_filesystem = CleepFilesystem()
         self.cleep_filesystem.enable_write()
+        assert_root_writable(self)
         self.crash_report = Mock()
         self.app_stop_event = Event()
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
@@ -538,7 +557,7 @@ class UninstallModuleFunctionalTests(unittest.TestCase):
         if os.path.exists(os.path.join(INSTALL_DIR, "modules/test")):
             shutil.rmtree(os.path.join("modules/test"), ignore_errors=True)
         if os.path.exists("/opt/cleep/html/js/modules/test"):
-            shutil.rmtree("/opt/cleep/html/js/modules/test", igore_errors=True)
+            shutil.rmtree("/opt/cleep/html/js/modules/test", ignore_errors=True)
         self.app_stop_event.set()
 
     def callback(self, status):
@@ -1626,6 +1645,7 @@ class InstallModuleFunctionalTests(unittest.TestCase):
         }
         self.cleep_filesystem = CleepFilesystem()
         self.cleep_filesystem.enable_write()
+        assert_root_writable(self)
         self.crash_report = Mock()
         self.app_stop_event = Event()
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})
@@ -2076,6 +2096,7 @@ class UpdateModuleFunctionalTests(unittest.TestCase):
         }
         self.cleep_filesystem = CleepFilesystem()
         self.cleep_filesystem.enable_write()
+        assert_root_writable(self)
         self.crash_report = Mock()
         self.app_stop_event = Event()
         self.task_factory = TaskFactory({"app_stop_event": self.app_stop_event})

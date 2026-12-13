@@ -129,7 +129,7 @@ class InstallCleep(threading.Thread):
         Download callback
         """
         # just log download status
-        if not percent % 10 and percent != self.__last_download_percent:  # pragma: no cover
+        if not percent % 10 and percent != self.__last_download_percent:
             self.__last_download_percent = percent
             self.logger.debug("Download callback: %s %s %s" % (status, filesize, percent))
 
@@ -325,7 +325,7 @@ class InstallCleep(threading.Thread):
                 self.logger.debug("Error occured during Cleep update")
 
                 # fix unspecified error status
-                if self.status == self.STATUS_UPDATING:  # pragma: no cover
+                if self.status == self.STATUS_UPDATING:
                     self.status = self.STATUS_ERROR_INTERNAL
             else:
                 # update terminated successfully
