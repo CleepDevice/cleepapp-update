@@ -378,6 +378,39 @@ class InstallManifestTests(unittest.TestCase):
         self.assertEqual(cm.exception.stderr, ["E: Unable to locate package foo"])
         self.assertIn("apt-get install", str(cm.exception))
 
+    @patch("backend.install.install_app_manifest.Console")
+    def test_apt_timeout_default(self, console_cls):
+        from backend.install.install_app_manifest import APT_COMMAND_TIMEOUT
+
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {"returncode": 0, "stdout": [], "stderr": []}
+        self.runner.run({"version": 1, "apt": ["foo"]}, mode=MODE_INSTALL)
+        for call in console.command.call_args_list:
+            self.assertEqual(call.kwargs.get("timeout"), APT_COMMAND_TIMEOUT)
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_apt_timeout_long(self, console_cls):
+        from backend.install.install_app_manifest import APT_COMMAND_TIMEOUT_LONG
+
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {"returncode": 0, "stdout": [], "stderr": []}
+        self.runner.run(
+            {"version": 1, "apt_timeout": "long", "apt": ["foo"]},
+            mode=MODE_INSTALL,
+        )
+        for call in console.command.call_args_list:
+            self.assertEqual(call.kwargs.get("timeout"), APT_COMMAND_TIMEOUT_LONG)
+
+    def test_apt_timeout_rejects_unknown(self):
+        with self.assertRaises(InstallManifestError) as ctx:
+            self.runner.run(
+                {"version": 1, "apt_timeout": "endless", "apt": ["foo"]},
+                mode=MODE_INSTALL,
+            )
+        self.assertIn("Unsupported apt_timeout", str(ctx.exception))
+
     def test_uninstall_rejects_bin(self):
         with self.assertRaises(InstallManifestError):
             self.runner.run(

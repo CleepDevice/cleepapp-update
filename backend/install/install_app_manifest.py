@@ -12,6 +12,8 @@ Allowlisted actions only. Paths constrained to APP_BIN / APP_ASSET / APP_STORAGE
 ``{"pkg": "...", "requires": {"rpi_revision_encoding": "legacy"|"bitfield"}}``.
 Pip objects may also declare allowlisted ``"pip_args": ["ignore-installed"]``
 (applied to the whole ``pip install`` line for now).
+Top-level allowlisted ``"apt_timeout": "default"|"long"`` raises the apt
+command ceiling (large stacks e.g. GStreamer on slow ARM).
 Plain strings are always applied; object entries are filtered by device facts.
 
 Phase modes:
@@ -36,6 +38,18 @@ from cleep.libs.internals.tools import (
 )
 
 SUPPORTED_VERSION = 1
+
+# Apt pulls can exceed 10 minutes on ARM/CI (e.g. full GStreamer plugin set).
+# Legacy postinst.sh used EndlessConsole with no kill; keep a high ceiling instead.
+# Manifest may opt into "long" via top-level apt_timeout (allowlisted names only).
+APT_COMMAND_TIMEOUT = 3600
+APT_COMMAND_TIMEOUT_LONG = 7200
+PIP_COMMAND_TIMEOUT = 1800
+
+ALLOWED_APT_TIMEOUTS = {
+    "default": APT_COMMAND_TIMEOUT,
+    "long": APT_COMMAND_TIMEOUT_LONG,
+}
 
 PHASE_PREINST = "preinst"
 PHASE_POSTINST = "postinst"
@@ -188,19 +202,20 @@ class InstallManifest:
             raise InstallManifestError('"pip_wheels" is not supported; put package specs or wheel ' 'URLs in ordered "pip" list')
 
         context = self._device_requires_context()
+        apt_timeout = self._resolve_apt_timeout(data.get("apt_timeout"))
         if mode == MODE_UNINSTALL:
             if data.get("bin") is not None or data.get("chmod") is not None:
                 raise InstallManifestError('uninstall manifests must not declare "bin" or "chmod"')
             # missing_ok: preinst on a fresh device may remove packages that are absent
             apt_pkgs, _pip_args = self._select_packages(data.get("apt") or [], context, "apt")
             pip_pkgs, _pip_args = self._select_packages(data.get("pip") or [], context, "pip")
-            self._run_apt_purge(apt_pkgs, missing_ok=True)
+            self._run_apt_purge(apt_pkgs, missing_ok=True, timeout=apt_timeout)
             self._run_pip_uninstall(pip_pkgs, missing_ok=True)
             return
 
         apt_pkgs, _pip_args = self._select_packages(data.get("apt") or [], context, "apt")
         pip_pkgs, pip_args = self._select_packages(data.get("pip") or [], context, "pip")
-        self._run_apt_install(apt_pkgs)
+        self._run_apt_install(apt_pkgs, timeout=apt_timeout)
         self._run_pip_install(pip_pkgs, pip_args=pip_args)
         self._run_bin_entries(data.get("bin") or [])
         self._run_chmod(data.get("chmod") or {})
@@ -221,6 +236,18 @@ class InstallManifest:
             "revision": revision,
             "rpi_revision_encoding": encoding,
         }
+
+    @staticmethod
+    def _resolve_apt_timeout(raw: Any) -> int:
+        """
+        Map allowlisted apt_timeout name to seconds (default when omitted).
+        """
+        if raw is None:
+            return ALLOWED_APT_TIMEOUTS["default"]
+        if not isinstance(raw, str) or raw not in ALLOWED_APT_TIMEOUTS:
+            allowed = ", ".join(sorted(ALLOWED_APT_TIMEOUTS))
+            raise InstallManifestError("Unsupported apt_timeout %r (allowed: %s)" % (raw, allowed))
+        return ALLOWED_APT_TIMEOUTS[raw]
 
     @staticmethod
     def _resolve_pip_args(raw: Any) -> list[str]:
@@ -339,31 +366,34 @@ class InstallManifest:
             returncode=resp.get("returncode"),
         )
 
-    def _run_apt_install(self, packages: list) -> None:
+    def _run_apt_install(self, packages: list, timeout: int = APT_COMMAND_TIMEOUT) -> None:
         if not packages:
             return
         packages = self._validate_package_list(packages, "apt")
         console = Console()
-        self.logger.info("manifest apt install: %s", packages)
-        update = console.command("DEBIAN_FRONTEND=noninteractive apt-get update", timeout=600)
+        self.logger.info("manifest apt install: %s (timeout=%ss)", packages, timeout)
+        update = console.command(
+            "DEBIAN_FRONTEND=noninteractive apt-get update",
+            timeout=timeout,
+        )
         if update["returncode"] != 0:
             self._fail_command("apt-get update", update)
         cmd = "DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends %s" % (" ".join(packages))
-        resp = console.command(cmd, timeout=600)
+        resp = console.command(cmd, timeout=timeout)
         if resp["returncode"] != 0:
             self._fail_command("apt-get install", resp)
 
-    def _run_apt_purge(self, packages: list, missing_ok: bool = False) -> None:
+    def _run_apt_purge(self, packages: list, missing_ok: bool = False, timeout: int = APT_COMMAND_TIMEOUT) -> None:
         if not packages:
             return
         packages = self._validate_package_list(packages, "apt")
         console = Console()
         # One package per apt call: a missing name (e.g. python3-lgpio on Bullseye)
         # must not abort purge of packages that do exist (python3-rpi.gpio).
-        self.logger.info("manifest apt purge: %s", packages)
+        self.logger.info("manifest apt purge: %s (timeout=%ss)", packages, timeout)
         for pkg in packages:
             cmd = "DEBIAN_FRONTEND=noninteractive apt-get purge -y %s" % pkg
-            resp = console.command(cmd, timeout=600)
+            resp = console.command(cmd, timeout=timeout)
             if resp["returncode"] != 0:
                 if missing_ok:
                     self.logger.info(
@@ -392,7 +422,7 @@ class InstallManifest:
             cmd.extend(pip_args)
         cmd.extend(packages)
         self.logger.info("manifest pip install: %s (args=%s)", packages, pip_args or [])
-        resp = console.command(cmd, timeout=600)
+        resp = console.command(cmd, timeout=PIP_COMMAND_TIMEOUT)
         if resp["returncode"] != 0:
             self._fail_command("pip install", resp)
 
@@ -404,7 +434,7 @@ class InstallManifest:
         self.logger.info("manifest pip uninstall: %s", packages)
         for pkg in packages:
             cmd = ["python3", "-m", "pip", "uninstall", "-y", pkg]
-            resp = console.command(cmd, timeout=600)
+            resp = console.command(cmd, timeout=PIP_COMMAND_TIMEOUT)
             if resp["returncode"] != 0:
                 if missing_ok:
                     self.logger.info(

@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.0.2] - 2026-12-14
+
+### Fixed
+
+- InstallManifest: raise apt/pip command timeouts (3600s / 1800s). Legacy `postinst.sh` used `EndlessConsole` with no kill; 600s was too short for large apt pulls (e.g. GStreamer stack during audioplayer install on ARM CI).
+
+### Added
+
+- InstallManifest top-level allowlisted `apt_timeout`: `"default"` (3600s) or `"long"` (7200s) for heavy apt stacks on slow devices
+
 ## [2.0.1] - 2026-12-13
 
 ### Fixed
