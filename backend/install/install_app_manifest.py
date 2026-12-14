@@ -10,6 +10,8 @@ Allowlisted actions only. Paths constrained to APP_BIN / APP_ASSET / APP_STORAGE
 
 ``apt`` / ``pip`` entries may be plain strings or objects
 ``{"pkg": "...", "requires": {"rpi_revision_encoding": "legacy"|"bitfield"}}``.
+Pip objects may also declare allowlisted ``"pip_args": ["ignore-installed"]``
+(applied to the whole ``pip install`` line for now).
 Plain strings are always applied; object entries are filtered by device facts.
 
 Phase modes:
@@ -64,6 +66,11 @@ ALLOWED_CHMOD_MODES = {
     "644": _MODE_READ,
     "0600": _MODE_PRIVATE,
     "600": _MODE_PRIVATE,
+}
+
+# Symbolic names only → fixed argv tokens (no free-form pip flags).
+ALLOWED_PIP_ARGS = {
+    "ignore-installed": "--ignore-installed",
 }
 
 
@@ -185,18 +192,16 @@ class InstallManifest:
             if data.get("bin") is not None or data.get("chmod") is not None:
                 raise InstallManifestError('uninstall manifests must not declare "bin" or "chmod"')
             # missing_ok: preinst on a fresh device may remove packages that are absent
-            self._run_apt_purge(
-                self._select_packages(data.get("apt") or [], context, "apt"),
-                missing_ok=True,
-            )
-            self._run_pip_uninstall(
-                self._select_packages(data.get("pip") or [], context, "pip"),
-                missing_ok=True,
-            )
+            apt_pkgs, _pip_args = self._select_packages(data.get("apt") or [], context, "apt")
+            pip_pkgs, _pip_args = self._select_packages(data.get("pip") or [], context, "pip")
+            self._run_apt_purge(apt_pkgs, missing_ok=True)
+            self._run_pip_uninstall(pip_pkgs, missing_ok=True)
             return
 
-        self._run_apt_install(self._select_packages(data.get("apt") or [], context, "apt"))
-        self._run_pip_install(self._select_packages(data.get("pip") or [], context, "pip"))
+        apt_pkgs, _pip_args = self._select_packages(data.get("apt") or [], context, "apt")
+        pip_pkgs, pip_args = self._select_packages(data.get("pip") or [], context, "pip")
+        self._run_apt_install(apt_pkgs)
+        self._run_pip_install(pip_pkgs, pip_args=pip_args)
         self._run_bin_entries(data.get("bin") or [])
         self._run_chmod(data.get("chmod") or {})
 
@@ -217,18 +222,44 @@ class InstallManifest:
             "rpi_revision_encoding": encoding,
         }
 
-    def _select_packages(self, packages: list, context: dict[str, Any], field: str) -> list[str]:
+    @staticmethod
+    def _resolve_pip_args(raw: Any) -> list[str]:
+        """
+        Map allowlisted symbolic pip_args names to fixed argv tokens.
+        """
+        if not isinstance(raw, list):
+            raise InstallManifestError('"pip_args" must be a list of allowlisted names')
+        resolved = []
+        seen = set()
+        for name in raw:
+            if not isinstance(name, str) or name not in ALLOWED_PIP_ARGS:
+                allowed = ", ".join(sorted(ALLOWED_PIP_ARGS))
+                raise InstallManifestError("Unsupported pip_args entry %r (allowed: %s)" % (name, allowed))
+            flag = ALLOWED_PIP_ARGS[name]
+            if flag not in seen:
+                seen.add(flag)
+                resolved.append(flag)
+        return resolved
+
+    def _select_packages(self, packages: list, context: dict[str, Any], field: str) -> tuple[list[str], list[str]]:
         """
         Resolve apt/pip entries to package strings matching the device.
 
         Each entry may be a string (always installed) or an object::
 
             {"pkg": "rpi-lgpio", "requires": {"rpi_revision_encoding": "bitfield"}}
+            {"pkg": "RPi.GPIO==0.7.1", "pip_args": ["ignore-installed"]}
+
+        Returns:
+            (package_specs, pip_argv_extras) — extras are allowlisted flags collected
+            from selected pip entries (applied to the whole install line for now).
         """
         if not isinstance(packages, list):
             raise InstallManifestError('"%s" must be a list' % field)
 
         selected = []
+        pip_args: list[str] = []
+        pip_args_seen = set()
         for entry in packages:
             if isinstance(entry, str):
                 if not entry.strip():
@@ -241,16 +272,28 @@ class InstallManifest:
             pkg = entry.get("pkg")
             if not isinstance(pkg, str) or not pkg.strip():
                 raise InstallManifestError('Invalid %s object entry: missing "pkg"' % field)
+
+            entry_pip_args: list[str] = []
+            if entry.get("pip_args") is not None:
+                if field != "pip":
+                    raise InstallManifestError('"pip_args" is only valid on pip entries')
+                entry_pip_args = self._resolve_pip_args(entry.get("pip_args"))
+
             requires = entry.get("requires")
             if requires is None:
-                selected.append(pkg)
-                continue
-            try:
-                matched = match_install_requires(requires, context)
-            except ValueError as error:
-                raise InstallManifestError(str(error)) from error
+                matched = True
+            else:
+                try:
+                    matched = match_install_requires(requires, context)
+                except ValueError as error:
+                    raise InstallManifestError(str(error)) from error
+
             if matched:
                 selected.append(pkg)
+                for flag in entry_pip_args:
+                    if flag not in pip_args_seen:
+                        pip_args_seen.add(flag)
+                        pip_args.append(flag)
             else:
                 self.logger.info(
                     'Skipping %s package "%s" (requires=%s, device=%s)',
@@ -259,7 +302,7 @@ class InstallManifest:
                     requires,
                     context,
                 )
-        return selected
+        return selected, pip_args
 
     def _resolve_under_root(self, root: str, rel_path: str) -> str:
         if root not in ALLOWED_ROOTS:
@@ -287,6 +330,8 @@ class InstallManifest:
         tail = stderr or stdout
         if tail:
             detail = ": %s" % " | ".join(str(line) for line in tail[-8:])
+        elif resp.get("killed") or resp.get("returncode") is None:
+            detail = ": timed out (command killed)"
         raise InstallManifestError(
             "%s failed (rc=%s)%s" % (label, resp.get("returncode"), detail),
             stdout=stdout,
@@ -329,23 +374,24 @@ class InstallManifest:
                     continue
                 self._fail_command("apt-get purge", resp)
 
-    def _run_pip_install(self, packages: list) -> None:
+    def _run_pip_install(self, packages: list, pip_args: list[str] | None = None) -> None:
         if not packages:
             return
         packages = self._validate_package_list(packages, "pip")
         console = Console()
         # List argv (no shell): specs like "pkg>=1,<2" must not hit shell redirects.
-        # --ignore-installed: overlay Debian/distutils packages (e.g. image-baked
-        # RPi.GPIO 0.7.0) that pip cannot uninstall cleanly.
+        # Extra flags come only from allowlisted manifest pip_args (never free-form).
         cmd = [
             "python3",
             "-m",
             "pip",
             "install",
             "--root-user-action=ignore",
-            "--ignore-installed",
-        ] + list(packages)
-        self.logger.info("manifest pip install: %s", packages)
+        ]
+        if pip_args:
+            cmd.extend(pip_args)
+        cmd.extend(packages)
+        self.logger.info("manifest pip install: %s (args=%s)", packages, pip_args or [])
         resp = console.command(cmd, timeout=600)
         if resp["returncode"] != 0:
             self._fail_command("pip install", resp)

@@ -241,11 +241,89 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
-                "--ignore-installed",
                 spec,
                 "pytz==2024.1",
             ],
         )
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_pip_install_opt_in_ignore_installed_via_pip_args(self, console_cls):
+        """Allowlisted pip_args apply to the whole pip install line."""
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {"returncode": 0, "stdout": [], "stderr": []}
+        self.runner.run(
+            {
+                "version": 1,
+                "pip": [
+                    {"pkg": "RPi.GPIO==0.7.1", "pip_args": ["ignore-installed"]},
+                    "pytz==2024.1",
+                ],
+            },
+            mode=MODE_INSTALL,
+        )
+        cmd = console.command.call_args[0][0]
+        self.assertEqual(
+            cmd,
+            [
+                "python3",
+                "-m",
+                "pip",
+                "install",
+                "--root-user-action=ignore",
+                "--ignore-installed",
+                "RPi.GPIO==0.7.1",
+                "pytz==2024.1",
+            ],
+        )
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_pip_install_rejects_unknown_pip_args(self, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        with self.assertRaises(InstallManifestError) as ctx:
+            self.runner.run(
+                {
+                    "version": 1,
+                    "pip": [{"pkg": "x", "pip_args": ["force-reinstall"]}],
+                },
+                mode=MODE_INSTALL,
+            )
+        self.assertIn("Unsupported pip_args", str(ctx.exception))
+        console.command.assert_not_called()
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_pip_args_not_allowed_on_apt(self, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        with self.assertRaises(InstallManifestError) as ctx:
+            self.runner.run(
+                {
+                    "version": 1,
+                    "apt": [{"pkg": "python3-lgpio", "pip_args": ["ignore-installed"]}],
+                },
+                mode=MODE_INSTALL,
+            )
+        self.assertIn("only valid on pip", str(ctx.exception))
+        console.command.assert_not_called()
+
+    @patch("backend.install.install_app_manifest.Console")
+    def test_pip_install_timeout_mentions_killed(self, console_cls):
+        console = Mock()
+        console_cls.return_value = console
+        console.command.return_value = {
+            "returncode": None,
+            "killed": True,
+            "stdout": [],
+            "stderr": [],
+        }
+        with self.assertRaises(InstallManifestError) as ctx:
+            self.runner.run(
+                {"version": 1, "pip": ["pyzmq"]},
+                mode=MODE_INSTALL,
+            )
+        self.assertIn("timed out", str(ctx.exception))
+        self.assertIn("rc=None", str(ctx.exception))
 
     @patch("backend.install.install_app_manifest.Console")
     def test_pip_uninstall_uses_argv_list(self, console_cls):
@@ -343,7 +421,6 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
-                "--ignore-installed",
                 "uptime==3.3.0",
                 "RPi.GPIO==0.7.1",
             ],
@@ -384,7 +461,6 @@ class InstallManifestTests(unittest.TestCase):
                 "pip",
                 "install",
                 "--root-user-action=ignore",
-                "--ignore-installed",
                 "rpi-lgpio",
             ],
         )

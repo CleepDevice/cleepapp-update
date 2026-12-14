@@ -4,7 +4,7 @@
 
 ### Fixed
 
-- InstallManifest pip install uses `--ignore-installed` so overlays work over Debian/distutils packages (e.g. image `RPi.GPIO 0.7.0` blocking gpios `0.7.1`)
+- InstallManifest: opt-in allowlisted `pip_args` on pip entries (e.g. `"pip_args": ["ignore-installed"]`) instead of a global `--ignore-installed` that forced full reinstall of numpy/scipy/pyzmq on every `modssync` (CI 10min timeout, `rc=None`)
 - InstallManifest apt purge / pip uninstall run **one package at a time** when cleaning (missing Bookworm-only names no longer block purging `python3-rpi.gpio` on Bullseye)
 
 ## [2.0.0] - 2026-12-06
